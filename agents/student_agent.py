@@ -1,3 +1,4 @@
+
 """Student agent: edit ONLY this file."""
 from agents.agent import Agent
 from store import register_agent
@@ -11,7 +12,6 @@ import time
 WIN_SCORE = 1000000
 PLAYER_ONE = 1
 PLAYER_TWO = 2
-SEARCH_DEPTH = 2
 TIME_MARGIN = 0.4  # Leave some time to return a move.
 
 
@@ -93,38 +93,44 @@ class SearchEngine:
         return best
 
     def choose_move(self, board, reserves, player, opponent, ply, deadline):
-        """Try the legal moves and return the best one found."""
+        """Search deeper each time and return the best move from the last finished depth."""
         moves = get_valid_moves(board, reserves, player)
         if not moves:
             return None  # No legal moves left.
 
         best_move = moves[0]  # Keep one legal move in case time runs out.
-        best_score = float("-inf")
-        alpha = float("-inf")
-        beta = float("inf")
+        depth = 1
 
-        for move in moves:
-            if time.perf_counter() >= deadline:
-                break
-
-            next_board, next_reserves = copy_state(board, reserves)
-            execute_move(next_board, next_reserves, player, move)
-
-            # If this move wins right away, play it.
-            if check_winner(next_board, player) == player:
-                return move
+        while depth <= MAX_PLIES - ply and time.perf_counter() < deadline:
+            current_best_move = moves[0]
+            best_score = float("-inf")
+            alpha = float("-inf")
+            beta = float("inf")
 
             try:
-                # We already made our move, so search the opponent's turn.
-                score = self.minimax(next_board, next_reserves, opponent, player, SEARCH_DEPTH - 1, alpha, beta, ply + 1, deadline)
+                for move in moves:
+                    if time.perf_counter() >= deadline:
+                        raise SearchTimeout()
+
+                    next_board, next_reserves = copy_state(board, reserves)
+                    execute_move(next_board, next_reserves, player, move)
+
+                    # If this move wins right away, play it.
+                    if check_winner(next_board, player) == player:
+                        return move
+
+                    # Search one move deeper each time we finish a full depth.
+                    score = self.minimax(next_board, next_reserves, opponent, player, depth - 1, alpha, beta, ply + 1, deadline)
+                    if score > best_score:
+                        best_score = score
+                        current_best_move = move
+                    alpha = max(alpha, best_score)
             except SearchTimeout:
-                # Stop and use the best move found so far.
+                # Ignore this unfinished depth and keep the last result.
                 break
 
-            if score > best_score:
-                best_score = score
-                best_move = move
-            alpha = max(alpha, best_score)
+            best_move = current_best_move
+            depth += 1
 
         return best_move
 
