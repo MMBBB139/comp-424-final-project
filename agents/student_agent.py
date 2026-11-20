@@ -16,14 +16,8 @@ TIME_MARGIN = 0.4  # Leave some time to return a move.
 
 # Evaluation weights. A nearly complete line is worth much more than several
 # unrelated pieces because the aim is to make one winning line.
-LINE_WEIGHTS = {
-    3: (0, 8, 100, 5000),
-    4: (0, 4, 24, 220, 5000),
-}
-OPPONENT_LINE_WEIGHTS = {
-    3: (0, 9, 130, 5000),
-    4: (0, 5, 30, 280, 5000),
-}
+LINE_WEIGHTS = (0, 4, 24, 220, 5000)
+OPPONENT_LINE_WEIGHTS = (0, 5, 30, 280, 5000)
 TOP_SIZE_WEIGHTS = (1, 3, 6)
 RESERVE_WEIGHTS = (0, 1, 2)
 COVER_BONUS = 5
@@ -49,8 +43,8 @@ class SearchEngine:
 
         # Open lines become increasingly valuable as they approach a win.
         # A line containing the obstacle can never win and is ignored.
-        my_line_weights = LINE_WEIGHTS[WIN_LENGTH]
-        their_line_weights = OPPONENT_LINE_WEIGHTS[WIN_LENGTH]
+        my_line_weights = LINE_WEIGHTS
+        their_line_weights = OPPONENT_LINE_WEIGHTS
         for line in LINES[WIN_LENGTH]:
             line_owners = [int(owners[r, c]) for r, c in line]
             if OBSTACLE in line_owners:
