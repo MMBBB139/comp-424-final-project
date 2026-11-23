@@ -16,14 +16,8 @@ TIME_MARGIN = 0.4  # Leave some time to return a move.
 
 # Evaluation weights. A nearly complete line is worth much more than several
 # unrelated pieces because the aim is to make one winning line.
-LINE_WEIGHTS = {
-    3: (0, 8, 100, 5000),
-    4: (0, 4, 24, 220, 5000),
-}
-OPPONENT_LINE_WEIGHTS = {
-    3: (0, 9, 130, 5000),
-    4: (0, 5, 30, 280, 5000),
-}
+LINE_WEIGHTS = (0, 4, 24, 220, 5000)
+OPPONENT_LINE_WEIGHTS = (0, 5, 30, 280, 5000)
 TOP_SIZE_WEIGHTS = (1, 3, 6)
 RESERVE_WEIGHTS = (0, 1, 2)
 COVER_BONUS = 5
@@ -147,8 +141,8 @@ class SearchEngine:
         # Score both open and mixed lines. A mixed line remains live only when
         # the player has distinct pieces that can cover every enemy blocker and
         # fill every empty cell needed to complete it.
-        my_line_weights = LINE_WEIGHTS[WIN_LENGTH]
-        their_line_weights = OPPONENT_LINE_WEIGHTS[WIN_LENGTH]
+        my_line_weights = LINE_WEIGHTS
+        their_line_weights = OPPONENT_LINE_WEIGHTS
         my_threats = 0
         their_threats = 0
         for line in LINES[WIN_LENGTH]:
