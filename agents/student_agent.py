@@ -1,4 +1,3 @@
-
 """Student agent: edit ONLY this file."""
 from agents.agent import Agent
 from store import register_agent
@@ -83,6 +82,7 @@ class SearchEngine:
         large = available_counts[LARGE] - mine_by_size[LARGE]
         cover_count = small_blockers + medium_blockers
         missing = len(line) - mine
+
         # Each stricter requirement is included in the next count, so the
         # same large piece cannot cover two blockers or also fill an empty.
         if (large < medium_blockers
@@ -108,6 +108,7 @@ class SearchEngine:
             player: [int(reserves[player, size]) for size in (SMALL, MEDIUM, LARGE)]
             for player in (root_player, opponent)
         }
+
         if ALLOW_MOVES:
             for r in range(BOARD_SIZE):
                 for c in range(BOARD_SIZE):
@@ -122,13 +123,16 @@ class SearchEngine:
         their_line_weights = OPPONENT_LINE_WEIGHTS
         my_threats = 0
         their_threats = 0
+
         for line in LINES[WIN_LENGTH]:
             my_value, my_one_move = self.line_features(
                 owners, sizes, available_counts[root_player], line,
                 root_player, opponent, my_line_weights)
+
             their_value, their_one_move = self.line_features(
                 owners, sizes, available_counts[opponent], line,
                 opponent, root_player, their_line_weights)
+
             score += my_value - their_value
             my_threats += int(my_one_move)
             their_threats += int(their_one_move)
@@ -143,6 +147,7 @@ class SearchEngine:
             for c in range(BOARD_SIZE):
                 top_owner = int(owners[r, c])
                 top_size = int(sizes[r, c])
+
                 if top_owner not in (root_player, opponent):
                     continue
 
@@ -151,8 +156,10 @@ class SearchEngine:
 
                 for lower_size in range(top_size):
                     lower_owner = int(board[r, c, lower_size])
+
                     if lower_owner == EMPTY:
                         continue
+
                     if lower_owner == top_owner:
                         # Two of one's pieces on one square provide only one
                         # visible contribution to a winning line.
@@ -164,10 +171,12 @@ class SearchEngine:
                 # board move. Keeping our colour visible is a useful pop-out;
                 # revealing the opponent makes this top piece partly pinned.
                 revealed_owner = EMPTY
+
                 for lower_size in range(top_size - 1, SMALL - 1, -1):
                     if int(board[r, c, lower_size]) != EMPTY:
                         revealed_owner = int(board[r, c, lower_size])
                         break
+
                 if revealed_owner == top_owner:
                     score += direction * SAFE_POP_OUT_BONUS
                 elif revealed_owner in (root_player, opponent):
@@ -189,6 +198,26 @@ class SearchEngine:
             return 0  # Draw.
         return -WIN_SCORE + ply  # Losing later is better.
 
+    def order_moves(self, board, reserves, moves, current_player, root_player, deadline):
+        """Search the best-looking moves first to improve alpha-beta pruning."""
+        opponent = PLAYER_TWO if root_player == PLAYER_ONE else PLAYER_ONE
+        scored_moves = []
+
+        for move in moves:
+            if time.perf_counter() >= deadline:
+                raise SearchTimeout()
+
+            next_board, next_reserves = copy_state(board, reserves)
+            execute_move(next_board, next_reserves, current_player, move)
+
+            score = self.evaluate(next_board, next_reserves, root_player, opponent)
+            scored_moves.append((score, move))
+
+        # MAX searches higher scores first; MIN searches lower scores first.
+        scored_moves.sort(key=lambda item: item[0], reverse=(current_player == root_player))
+
+        return [move for score, move in scored_moves]
+
     def minimax(self, board, reserves, current_player, root_player, depth, alpha, beta, ply, deadline):
         """Look at future moves and return a score.
 
@@ -199,6 +228,7 @@ class SearchEngine:
             raise SearchTimeout()
 
         is_over, winner, _ = check_endgame(board, reserves, current_player, ply)
+
         if is_over:
             return self.terminal_score(winner, root_player, ply)
 
@@ -209,40 +239,55 @@ class SearchEngine:
         moves = get_valid_moves(board, reserves, current_player)
         next_player = PLAYER_TWO if current_player == PLAYER_ONE else PLAYER_ONE
 
+        # Skip ordering directly above the leaves to avoid evaluating them twice.
+        if depth > 1:
+            moves = self.order_moves(board, reserves, moves, current_player, root_player, deadline)
+
         if current_player == root_player:
             # Our turn: keep the highest score.
             best = float("-inf")
+
             for move in moves:
                 if time.perf_counter() >= deadline:
                     raise SearchTimeout()
 
                 next_board, next_reserves = copy_state(board, reserves)
                 execute_move(next_board, next_reserves, current_player, move)
+
                 score = self.minimax(next_board, next_reserves, next_player, root_player, depth - 1, alpha, beta, ply + 1, deadline)
+
                 best = max(best, score)
                 alpha = max(alpha, best)
+
                 if alpha >= beta:
                     break  # No need to check the other moves here.
+
             return best
 
         # Opponent's turn: expect them to choose the lowest score.
         best = float("inf")
+
         for move in moves:
             if time.perf_counter() >= deadline:
                 raise SearchTimeout()
 
             next_board, next_reserves = copy_state(board, reserves)
             execute_move(next_board, next_reserves, current_player, move)
+
             score = self.minimax(next_board, next_reserves, next_player, root_player, depth - 1, alpha, beta, ply + 1, deadline)
+
             best = min(best, score)
             beta = min(beta, best)
+
             if alpha >= beta:
                 break  # No need to check the other moves here.
+
         return best
 
     def choose_move(self, board, reserves, player, opponent, ply, deadline):
         """Search deeper each time and return the best move from the last finished depth."""
         moves = get_valid_moves(board, reserves, player)
+
         if not moves:
             return None  # No legal moves left.
 
@@ -269,15 +314,22 @@ class SearchEngine:
 
                     # Search one move deeper each time we finish a full depth.
                     score = self.minimax(next_board, next_reserves, opponent, player, depth - 1, alpha, beta, ply + 1, deadline)
+
                     if score > best_score:
                         best_score = score
                         current_best_move = move
+
                     alpha = max(alpha, best_score)
+
             except SearchTimeout:
                 # Ignore this unfinished depth and keep the last result.
                 break
 
             best_move = current_best_move
+
+            # Search the best move from the completed depth first next time.
+            moves = [best_move] + [move for move in moves if move is not best_move]
+
             depth += 1
 
         return best_move
