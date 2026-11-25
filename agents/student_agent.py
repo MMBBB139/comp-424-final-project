@@ -23,6 +23,18 @@ RESERVE_WEIGHTS = (0, 1, 2)
 COVER_BONUS = 5
 SELF_STACK_PENALTY = 1
 
+# A mixed line is still useful when every non-owned square can be taken with
+# a distinct available piece. Covering an opponent is less flexible than
+# playing on an empty square, so each required cover discounts the line.
+MIXED_LINE_DISCOUNT = 0.72
+IMMEDIATE_THREAT_BONUS = 320
+OPPONENT_IMMEDIATE_THREAT_BONUS = 400
+
+# Moving a top piece away can reveal the piece below it. Revealing another one
+# of our pieces is a useful "pop-out"; revealing an opponent reduces mobility.
+SAFE_POP_OUT_BONUS = 3
+EXPOSURE_RISK_PENALTY = 3
+
 
 class SearchTimeout(Exception):
     """Raised when the search runs out of time."""
@@ -30,6 +42,56 @@ class SearchTimeout(Exception):
 
 class SearchEngine:
     """Look ahead and pick a move."""
+
+    def line_features(self, owners, sizes, available_counts,
+                      line, player, opponent, weights):
+        """Return (line score, is one-move threat) for one player.
+
+        Unlike ordinary tic-tac-toe evaluation, an opponent piece is not an
+        automatic permanent blocker: a larger available piece may cover it.
+        Empty cells and coverable opponent cells are therefore treated as
+        resource requirements for completing the line.
+        """
+        mine = 0
+        mine_by_size = [0, 0, 0]
+        small_blockers = 0
+        medium_blockers = 0
+
+        for r, c in line:
+            owner = int(owners[r, c])
+            if owner == player:
+                mine += 1
+                if ALLOW_MOVES:
+                    mine_by_size[int(sizes[r, c])] += 1
+            elif owner == opponent:
+                size = int(sizes[r, c])
+                if size == LARGE:
+                    return (0, False)  # No piece can cover a large piece.
+                if size == MEDIUM:
+                    medium_blockers += 1
+                else:
+                    small_blockers += 1
+            elif owner != EMPTY:
+                return (0, False)  # The obstacle makes this line impossible.
+
+        if mine == 0:
+            return (0, False)
+
+        # Moving an owned piece already on the line would free another square.
+        small = available_counts[SMALL] - mine_by_size[SMALL]
+        medium = available_counts[MEDIUM] - mine_by_size[MEDIUM]
+        large = available_counts[LARGE] - mine_by_size[LARGE]
+        cover_count = small_blockers + medium_blockers
+        missing = len(line) - mine
+        # Each stricter requirement is included in the next count, so the
+        # same large piece cannot cover two blockers or also fill an empty.
+        if (large < medium_blockers
+                or medium + large < cover_count
+                or small + medium + large < missing):
+            return (0, False)
+
+        value = weights[mine] * (MIXED_LINE_DISCOUNT ** cover_count)
+        return (int(round(value)), missing == 1)
 
     def evaluate(self, board, reserves, root_player, opponent):
         """Estimate a non-terminal position from the root player's perspective.
@@ -41,23 +103,39 @@ class SearchEngine:
         owners, sizes = top_view(board)
         score = 0
 
-        # Open lines become increasingly valuable as they approach a win.
-        # A line containing the obstacle can never win and is ignored.
+        # Count candidate pieces by owner and size once for all lines.
+        available_counts = {
+            player: [int(reserves[player, size]) for size in (SMALL, MEDIUM, LARGE)]
+            for player in (root_player, opponent)
+        }
+        if ALLOW_MOVES:
+            for r in range(BOARD_SIZE):
+                for c in range(BOARD_SIZE):
+                    owner = int(owners[r, c])
+                    if owner in available_counts:
+                        available_counts[owner][int(sizes[r, c])] += 1
+
+        # Score both open and mixed lines. A mixed line remains live only when
+        # the player has distinct pieces that can cover every enemy blocker and
+        # fill every empty cell needed to complete it.
         my_line_weights = LINE_WEIGHTS
         their_line_weights = OPPONENT_LINE_WEIGHTS
+        my_threats = 0
+        their_threats = 0
         for line in LINES[WIN_LENGTH]:
-            line_owners = [int(owners[r, c]) for r, c in line]
-            if OBSTACLE in line_owners:
-                continue
+            my_value, my_one_move = self.line_features(
+                owners, sizes, available_counts[root_player], line,
+                root_player, opponent, my_line_weights)
+            their_value, their_one_move = self.line_features(
+                owners, sizes, available_counts[opponent], line,
+                opponent, root_player, their_line_weights)
+            score += my_value - their_value
+            my_threats += int(my_one_move)
+            their_threats += int(their_one_move)
 
-            mine = line_owners.count(root_player)
-            theirs = line_owners.count(opponent)
-            if theirs == 0:
-                score += my_line_weights[mine]
-            if mine == 0:
-                # Defensive weights are slightly larger so an opponent threat
-                # is addressed before an equally advanced attacking line.
-                score -= their_line_weights[theirs]
+        # Reward each one-move threat without assuming the threats are independent.
+        score += my_threats * IMMEDIATE_THREAT_BONUS
+        score -= their_threats * OPPONENT_IMMEDIATE_THREAT_BONUS
 
         # Larger top pieces control a square more securely because fewer pieces
         # can cover them. Covered enemy pieces are temporarily removed from play.
@@ -81,6 +159,19 @@ class SearchEngine:
                         score -= direction * SELF_STACK_PENALTY
                     else:
                         score += direction * COVER_BONUS
+
+                # Only the highest piece below the top would be revealed by a
+                # board move. Keeping our colour visible is a useful pop-out;
+                # revealing the opponent makes this top piece partly pinned.
+                revealed_owner = EMPTY
+                for lower_size in range(top_size - 1, SMALL - 1, -1):
+                    if int(board[r, c, lower_size]) != EMPTY:
+                        revealed_owner = int(board[r, c, lower_size])
+                        break
+                if revealed_owner == top_owner:
+                    score += direction * SAFE_POP_OUT_BONUS
+                elif revealed_owner in (root_player, opponent):
+                    score -= direction * EXPOSURE_RISK_PENALTY
 
         # Reserve pieces preserve future placement and covering options. Larger
         # pieces receive a little more weight, but board threats remain dominant.
