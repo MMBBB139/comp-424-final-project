@@ -11,7 +11,7 @@ import time
 WIN_SCORE = 1000000
 PLAYER_ONE = 1
 PLAYER_TWO = 2
-TIME_MARGIN = 0.4  # Leave some time to return a move.
+TIME_MARGIN = 0.2  # Leave some time to return a move.
 
 # Evaluation weights. A nearly complete line is worth much more than several
 # unrelated pieces because the aim is to make one winning line.
