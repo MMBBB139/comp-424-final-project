@@ -2,10 +2,8 @@
 """Student agent: edit ONLY this file."""
 from agents.agent import Agent
 from store import register_agent
-from helpers import (Move, get_valid_moves, execute_move, check_winner,
-                     check_endgame, random_move, copy_state, top_view, LINES)
+from helpers import get_valid_moves, execute_move, check_winner, check_endgame, copy_state
 from constants import *
-import numpy as np
 import time
 
 
@@ -13,15 +11,6 @@ WIN_SCORE = 1000000
 PLAYER_ONE = 1
 PLAYER_TWO = 2
 TIME_MARGIN = 0.4  # Leave some time to return a move.
-
-# Evaluation weights. A nearly complete line is worth much more than several
-# unrelated pieces because the aim is to make one winning line.
-LINE_WEIGHTS = (0, 4, 24, 220, 5000)
-OPPONENT_LINE_WEIGHTS = (0, 5, 30, 280, 5000)
-TOP_SIZE_WEIGHTS = (1, 3, 6)
-RESERVE_WEIGHTS = (0, 1, 2)
-COVER_BONUS = 5
-SELF_STACK_PENALTY = 1
 
 
 class SearchTimeout(Exception):
@@ -31,64 +20,18 @@ class SearchTimeout(Exception):
 class SearchEngine:
     """Look ahead and pick a move."""
 
-    def evaluate(self, board, reserves, root_player, opponent):
-        """Estimate a non-terminal position from the root player's perspective.
+    def evaluate(self, board, reserves, current_player, root_player, deadline):
+        """Score a one-move win for the side to move, as in the greedy agent."""
+        for move in get_valid_moves(board, reserves, current_player):
+            if time.perf_counter() >= deadline:
+                raise SearchTimeout()
 
-        The score combines line potential, visible piece strength, remaining
-        reserve pieces, and useful covers. Positive values favour root_player;
-        negative values favour the opponent.
-        """
-        owners, sizes = top_view(board)
-        score = 0
+            next_board, next_reserves = copy_state(board, reserves)
+            execute_move(next_board, next_reserves, current_player, move)
+            if check_winner(next_board, current_player) == current_player:
+                return 1 if current_player == root_player else -1
 
-        # Open lines become increasingly valuable as they approach a win.
-        # A line containing the obstacle can never win and is ignored.
-        my_line_weights = LINE_WEIGHTS
-        their_line_weights = OPPONENT_LINE_WEIGHTS
-        for line in LINES[WIN_LENGTH]:
-            line_owners = [int(owners[r, c]) for r, c in line]
-            if OBSTACLE in line_owners:
-                continue
-
-            mine = line_owners.count(root_player)
-            theirs = line_owners.count(opponent)
-            if theirs == 0:
-                score += my_line_weights[mine]
-            if mine == 0:
-                # Defensive weights are slightly larger so an opponent threat
-                # is addressed before an equally advanced attacking line.
-                score -= their_line_weights[theirs]
-
-        # Larger top pieces control a square more securely because fewer pieces
-        # can cover them. Covered enemy pieces are temporarily removed from play.
-        for r in range(BOARD_SIZE):
-            for c in range(BOARD_SIZE):
-                top_owner = int(owners[r, c])
-                top_size = int(sizes[r, c])
-                if top_owner not in (root_player, opponent):
-                    continue
-
-                direction = 1 if top_owner == root_player else -1
-                score += direction * TOP_SIZE_WEIGHTS[top_size]
-
-                for lower_size in range(top_size):
-                    lower_owner = int(board[r, c, lower_size])
-                    if lower_owner == EMPTY:
-                        continue
-                    if lower_owner == top_owner:
-                        # Two of one's pieces on one square provide only one
-                        # visible contribution to a winning line.
-                        score -= direction * SELF_STACK_PENALTY
-                    else:
-                        score += direction * COVER_BONUS
-
-        # Reserve pieces preserve future placement and covering options. Larger
-        # pieces receive a little more weight, but board threats remain dominant.
-        for size in (SMALL, MEDIUM, LARGE):
-            difference = int(reserves[root_player, size]) - int(reserves[opponent, size])
-            score += difference * RESERVE_WEIGHTS[size]
-
-        return int(score)
+        return 0
 
     def terminal_score(self, winner, root_player, ply):
         """Give a score when the game is over."""
@@ -112,8 +55,7 @@ class SearchEngine:
             return self.terminal_score(winner, root_player, ply)
 
         if depth == 0:
-            opponent = PLAYER_TWO if root_player == PLAYER_ONE else PLAYER_ONE
-            return self.evaluate(board, reserves, root_player, opponent)
+            return self.evaluate(board, reserves, current_player, root_player, deadline)
 
         moves = get_valid_moves(board, reserves, current_player)
         next_player = PLAYER_TWO if current_player == PLAYER_ONE else PLAYER_ONE
