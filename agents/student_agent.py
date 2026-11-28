@@ -7,7 +7,13 @@ from constants import *
 import numpy as np
 import time
 
-
+""" Copy Paste this into terminal to see how your agent performs against the agents. 
+for opponent in random_agent greedy_agent student_agent; do
+  printf '\n--- Student agent vs %s ---\n' "$opponent"
+  python -B simulator.py --player_1 student_agent --player_2 "$opponent" \
+    --autoplay --autoplay_runs 100 --seed 42 --strict || break
+done
+"""
 WIN_SCORE = 1000000
 PLAYER_ONE = 1
 PLAYER_TWO = 2
