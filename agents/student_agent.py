@@ -17,10 +17,9 @@ done
 WIN_SCORE = 1000000
 PLAYER_ONE = 1
 PLAYER_TWO = 2
-TIME_MARGIN = 0.2  # Leave some time to return a move.
+TIME_MARGIN = 0.2  # Leave time to return a move.
 
-# Evaluation weights. A nearly complete line is worth much more than several
-# unrelated pieces because the aim is to make one winning line.
+# Give more points to lines close to winning.
 LINE_WEIGHTS = (0, 4, 24, 220, 5000)
 OPPONENT_LINE_WEIGHTS = (0, 5, 30, 280, 5000)
 TOP_SIZE_WEIGHTS = (1, 3, 6)
@@ -28,35 +27,25 @@ RESERVE_WEIGHTS = (0, 1, 2)
 COVER_BONUS = 5
 SELF_STACK_PENALTY = 1
 
-# A mixed line is still useful when every non-owned square can be taken with
-# a distinct available piece. Covering an opponent is less flexible than
-# playing on an empty square, so each required cover discounts the line.
+# Give fewer points to lines that need covers.
 MIXED_LINE_DISCOUNT = 0.72
 IMMEDIATE_THREAT_BONUS = 320
 OPPONENT_IMMEDIATE_THREAT_BONUS = 400
 
-# Moving a top piece away can reveal the piece below it. Revealing another one
-# of our pieces is a useful "pop-out"; revealing an opponent reduces mobility.
+# Score what happens when we move a top piece.
 SAFE_POP_OUT_BONUS = 3
 EXPOSURE_RISK_PENALTY = 3
 
 
 class SearchTimeout(Exception):
-    """Raised when the search runs out of time."""
+    """The search ran out of time."""
 
 
 class SearchEngine:
     """Look ahead and pick a move."""
 
-    def line_features(self, owners, sizes, available_counts,
-                      line, player, opponent, weights):
-        """Return (line score, is one-move threat) for one player.
-
-        Unlike ordinary tic-tac-toe evaluation, an opponent piece is not an
-        automatic permanent blocker: a larger available piece may cover it.
-        Empty cells and coverable opponent cells are therefore treated as
-        resource requirements for completing the line.
-        """
+    def line_features(self, owners, sizes, available_counts, line, player, opponent, weights):
+        """Score a line and check if it is one move from winning."""
         mine = 0
         mine_by_size = [0, 0, 0]
         small_blockers = 0
@@ -71,50 +60,55 @@ class SearchEngine:
             elif owner == opponent:
                 size = int(sizes[r, c])
                 if size == LARGE:
-                    return (0, False)  # No piece can cover a large piece.
+                    return (0, False)  # Large pieces cannot be covered.
                 if size == MEDIUM:
                     medium_blockers += 1
                 else:
                     small_blockers += 1
             elif owner != EMPTY:
-                return (0, False)  # The obstacle makes this line impossible.
+                return (0, False)  # An obstacle blocks the line.
 
         if mine == 0:
             return (0, False)
 
-        # Moving an owned piece already on the line would free another square.
+        # Do not count our pieces already on this line.
         small = available_counts[SMALL] - mine_by_size[SMALL]
         medium = available_counts[MEDIUM] - mine_by_size[MEDIUM]
         large = available_counts[LARGE] - mine_by_size[LARGE]
         cover_count = small_blockers + medium_blockers
         missing = len(line) - mine
 
-        # Each stricter requirement is included in the next count, so the
-        # same large piece cannot cover two blockers or also fill an empty.
-        if (large < medium_blockers
-                or medium + large < cover_count
-                or small + medium + large < missing):
+        # Check if we have enough large pieces.
+        if large < medium_blockers:
+            return (0, False)
+
+        # Check if we can cover all enemy pieces.
+        if medium + large < cover_count:
+            return (0, False)
+
+        # Check if we can fill the whole line.
+        if small + medium + large < missing:
             return (0, False)
 
         value = weights[mine] * (MIXED_LINE_DISCOUNT ** cover_count)
         return (int(round(value)), missing == 1)
 
     def evaluate(self, board, reserves, root_player, opponent):
-        """Estimate a non-terminal position from the root player's perspective.
-
-        The score combines line potential, visible piece strength, remaining
-        reserve pieces, and useful covers. Positive values favour root_player;
-        negative values favour the opponent.
-        """
+        """Score the board from our side."""
         owners, sizes = top_view(board)
         score = 0
 
-        # Count candidate pieces by owner and size once for all lines.
-        available_counts = {
-            player: [int(reserves[player, size]) for size in (SMALL, MEDIUM, LARGE)]
-            for player in (root_player, opponent)
-        }
+        # Count the reserve pieces for both players.
+        available_counts = {}
 
+        for player in (root_player, opponent):
+            available_counts[player] = []
+
+            for size in (SMALL, MEDIUM, LARGE):
+                count = int(reserves[player, size])
+                available_counts[player].append(count)
+
+        # Count movable board pieces too.
         if ALLOW_MOVES:
             for r in range(BOARD_SIZE):
                 for c in range(BOARD_SIZE):
@@ -122,33 +116,26 @@ class SearchEngine:
                     if owner in available_counts:
                         available_counts[owner][int(sizes[r, c])] += 1
 
-        # Score both open and mixed lines. A mixed line remains live only when
-        # the player has distinct pieces that can cover every enemy blocker and
-        # fill every empty cell needed to complete it.
+        # Score lines for both players.
         my_line_weights = LINE_WEIGHTS
         their_line_weights = OPPONENT_LINE_WEIGHTS
         my_threats = 0
         their_threats = 0
 
         for line in LINES[WIN_LENGTH]:
-            my_value, my_one_move = self.line_features(
-                owners, sizes, available_counts[root_player], line,
-                root_player, opponent, my_line_weights)
+            my_value, my_one_move = self.line_features(owners, sizes, available_counts[root_player], line, root_player, opponent, my_line_weights)
 
-            their_value, their_one_move = self.line_features(
-                owners, sizes, available_counts[opponent], line,
-                opponent, root_player, their_line_weights)
+            their_value, their_one_move = self.line_features(owners, sizes, available_counts[opponent], line, opponent, root_player, their_line_weights)
 
             score += my_value - their_value
             my_threats += int(my_one_move)
             their_threats += int(their_one_move)
 
-        # Reward each one-move threat without assuming the threats are independent.
+        # Score each one-move threat.
         score += my_threats * IMMEDIATE_THREAT_BONUS
         score -= their_threats * OPPONENT_IMMEDIATE_THREAT_BONUS
 
-        # Larger top pieces control a square more securely because fewer pieces
-        # can cover them. Covered enemy pieces are temporarily removed from play.
+        # Score top pieces and covered pieces.
         for r in range(BOARD_SIZE):
             for c in range(BOARD_SIZE):
                 top_owner = int(owners[r, c])
@@ -157,7 +144,10 @@ class SearchEngine:
                 if top_owner not in (root_player, opponent):
                     continue
 
-                direction = 1 if top_owner == root_player else -1
+                if top_owner == root_player:
+                    direction = 1
+                else:
+                    direction = -1
                 score += direction * TOP_SIZE_WEIGHTS[top_size]
 
                 for lower_size in range(top_size):
@@ -167,15 +157,12 @@ class SearchEngine:
                         continue
 
                     if lower_owner == top_owner:
-                        # Two of one's pieces on one square provide only one
-                        # visible contribution to a winning line.
+                        # Penalize stacking our own pieces.
                         score -= direction * SELF_STACK_PENALTY
                     else:
                         score += direction * COVER_BONUS
 
-                # Only the highest piece below the top would be revealed by a
-                # board move. Keeping our colour visible is a useful pop-out;
-                # revealing the opponent makes this top piece partly pinned.
+                # Find which piece would show up if we move the top piece.
                 revealed_owner = EMPTY
 
                 for lower_size in range(top_size - 1, SMALL - 1, -1):
@@ -188,8 +175,7 @@ class SearchEngine:
                 elif revealed_owner in (root_player, opponent):
                     score -= direction * EXPOSURE_RISK_PENALTY
 
-        # Reserve pieces preserve future placement and covering options. Larger
-        # pieces receive a little more weight, but board threats remain dominant.
+        # Give some points for unused pieces.
         for size in (SMALL, MEDIUM, LARGE):
             difference = int(reserves[root_player, size]) - int(reserves[opponent, size])
             score += difference * RESERVE_WEIGHTS[size]
@@ -205,8 +191,11 @@ class SearchEngine:
         return -WIN_SCORE + ply  # Losing later is better.
 
     def order_moves(self, board, reserves, moves, current_player, root_player, deadline):
-        """Search the best-looking moves first to improve alpha-beta pruning."""
-        opponent = PLAYER_TWO if root_player == PLAYER_ONE else PLAYER_ONE
+        """Try promising moves first."""
+        if root_player == PLAYER_ONE:
+            opponent = PLAYER_TWO
+        else:
+            opponent = PLAYER_ONE
         scored_moves = []
 
         for move in moves:
@@ -219,17 +208,25 @@ class SearchEngine:
             score = self.evaluate(next_board, next_reserves, root_player, opponent)
             scored_moves.append((score, move))
 
-        # MAX searches higher scores first; MIN searches lower scores first.
-        scored_moves.sort(key=lambda item: item[0], reverse=(current_player == root_player))
+        # Sort by score, not by the move itself.
+        def get_score(item):
+            return item[0]
 
-        return [move for score, move in scored_moves]
+        # MAX goes high to low, MIN goes low to high.
+        if current_player == root_player:
+            scored_moves.sort(key=get_score, reverse=True)
+        else:
+            scored_moves.sort(key=get_score)
+
+        ordered_moves = []
+
+        for score, move in scored_moves:
+            ordered_moves.append(move)
+
+        return ordered_moves
 
     def minimax(self, board, reserves, current_player, root_player, depth, alpha, beta, ply, deadline):
-        """Look at future moves and return a score.
-
-        On our turn, pick the highest score.
-        On the opponent's turn, expect them to pick the lowest score.
-        """
+        """Search future moves with minimax and alpha-beta."""
         if time.perf_counter() >= deadline:
             raise SearchTimeout()
 
@@ -239,13 +236,19 @@ class SearchEngine:
             return self.terminal_score(winner, root_player, ply)
 
         if depth == 0:
-            opponent = PLAYER_TWO if root_player == PLAYER_ONE else PLAYER_ONE
+            if root_player == PLAYER_ONE:
+                opponent = PLAYER_TWO
+            else:
+                opponent = PLAYER_ONE
             return self.evaluate(board, reserves, root_player, opponent)
 
         moves = get_valid_moves(board, reserves, current_player)
-        next_player = PLAYER_TWO if current_player == PLAYER_ONE else PLAYER_ONE
+        if current_player == PLAYER_ONE:
+            next_player = PLAYER_TWO
+        else:
+            next_player = PLAYER_ONE
 
-        # Skip ordering directly above the leaves to avoid evaluating them twice.
+        # Skip sorting at depth 1 to avoid scoring twice.
         if depth > 1:
             moves = self.order_moves(board, reserves, moves, current_player, root_player, deadline)
 
@@ -270,7 +273,7 @@ class SearchEngine:
 
             return best
 
-        # Opponent's turn: expect them to choose the lowest score.
+        # Opponent's turn: keep the lowest score.
         best = float("inf")
 
         for move in moves:
@@ -291,13 +294,13 @@ class SearchEngine:
         return best
 
     def choose_move(self, board, reserves, player, opponent, ply, deadline):
-        """Search deeper each time and return the best move from the last finished depth."""
+        """Keep searching deeper until time runs out."""
         moves = get_valid_moves(board, reserves, player)
 
         if not moves:
             return None  # No legal moves left.
 
-        best_move = moves[0]  # Keep one legal move in case time runs out.
+        best_move = moves[0]  # Keep a legal backup move.
         depth = 1
 
         while depth <= MAX_PLIES - ply and time.perf_counter() < deadline:
@@ -318,7 +321,7 @@ class SearchEngine:
                     if check_winner(next_board, player) == player:
                         return move
 
-                    # Search one move deeper each time we finish a full depth.
+                    # Search the rest of this move.
                     score = self.minimax(next_board, next_reserves, opponent, player, depth - 1, alpha, beta, ply + 1, deadline)
 
                     if score > best_score:
@@ -328,13 +331,19 @@ class SearchEngine:
                     alpha = max(alpha, best_score)
 
             except SearchTimeout:
-                # Ignore this unfinished depth and keep the last result.
+                # Keep the last finished result.
                 break
 
             best_move = current_best_move
 
-            # Search the best move from the completed depth first next time.
-            moves = [best_move] + [move for move in moves if move is not best_move]
+            # Try the last best move first at the next depth.
+            ordered_moves = [best_move]
+
+            for move in moves:
+                if move is not best_move:
+                    ordered_moves.append(move)
+
+            moves = ordered_moves
 
             depth += 1
 
